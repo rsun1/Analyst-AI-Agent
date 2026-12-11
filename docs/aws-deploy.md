@@ -34,7 +34,7 @@ Do **not** re-run `load_rds.ps1` for this: its `migrate_to_postgres` step drops 
 .\scripts\aws\setup_workflow_rds.ps1 -Endpoint <rds-endpoint> -SecretArn <master-secret-arn> -CheckOnly   # read-only look first
 .\scripts\aws\setup_workflow_rds.ps1 -Endpoint <rds-endpoint> -SecretArn <master-secret-arn>
 ```
-It creates the `workflow` schema and the `olist_workflow` role with a random 32-character password that is never printed, adds one key (`PG_WORKFLOW_DSN`) to the `olist/app` secret without touching the others, and checks the role's permissions. Like step 2 it needs your current IP allowed on the RDS security group. Then add `PG_WORKFLOW_DSN` to the API task definition (see `deploy/ecs/api-service.template.json`) and redeploy. The UI's Dispute desk stays off in production: `ENABLE_DISPUTES_PAGE=0`, because the public UI has no login and anyone who can open it could approve refunds.
+It creates the `workflow` schema and the `olist_workflow` role with a random 32-character password that is never printed, adds one key (`PG_WORKFLOW_DSN`) to the `olist/app` secret without touching the others, and checks the role's permissions. Like step 2 it needs your current IP allowed on the RDS security group. Then add `PG_WORKFLOW_DSN` to the API task definition (see `deploy/ecs/api-service.template.json`) and redeploy. The Dispute desk is shown in the UI only when `ENABLE_DISPUTES_PAGE=1`, and it is then protected by a shared passcode (`DISPUTES_PASSCODE`, see section 11), because the UI has no per-user login and the page can approve refunds.
 
 ## 3. Runtime secrets
 Only for a brand-new secret. To add keys to an existing one, merge them (as `setup_workflow_rds.ps1` does); re-running this script overwrites all keys and generates a new `API_KEY` if `$env:API_KEY` is not set.
@@ -102,6 +102,20 @@ To resume:
 4. Verify as in section 7 (`/health`, a test dispute and its replay, then delete the test data with the admin account).
 
 Do not re-run `load_rds.ps1` or `create_app_secret.ps1` to resume: the data and the secret are still there, and both scripts overwrite things.
+
+### What happened when it was resumed (2026-12-10)
+- **RDS had restarted itself** on 2026-12-03 (the 7-day rule), so it was already `available` and had been billing at about USD 0.4 a day. Stopping it is only a one-week pause; if you want a longer one, snapshot it and delete the instance (a manual snapshot needs the instance to be `available`).
+- **The old `olist-api` service never left DRAINING.** It had 0 tasks and cost nothing, but it kept the name: `create-express-gateway-service` answered "Unable to Start a service that is still Draining", `delete-express-gateway-service` said the service did not exist, and plain `ecs delete-service` refused because Express manages it. The API was created under a new name, **`olist-api2`**. The name is only a label (the URL is generated), but its security group is named after it, so the database's inbound rule had to be added for the new group (`olist-olist-api2-vpc-...`).
+- Order that worked: create the API (placeholder `UI_BASE_URL`), add the database security-group rule, create the UI with the API's URL, then update the API with the UI's URL (full container definition again). Both URLs answered after about 8 minutes.
+- Images were rebuilt as `v3` (adds the Dispute desk passcode and the `NullAssist` fix); `v2` stays in ECR as the rollback tag.
+
+## 11. Dispute desk passcode
+The desk can approve refunds and the UI has no per-user login, so `ENABLE_DISPUTES_PAGE=1` is paired with a shared passcode:
+- `DISPUTES_PASSCODE` is a key in the `olist/app` secret (16 random letters and digits, added with the other keys left untouched) and is passed to the UI service as a secret, like `API_KEY`. It is not in the image or in git.
+- Read it yourself when you need to give it to someone (it is not printed anywhere else):
+  `aws secretsmanager get-secret-value --secret-id olist/app --profile olist-aws --region us-east-2 --query SecretString --output text` and take the `DISPUTES_PASSCODE` field.
+- To rotate it, change the key in the secret and force a new UI deployment (`update-express-gateway-service` with the same definition) so new tasks read it. Every viewer then has to enter it again.
+- Limits: it is one shared secret, so it does not identify reviewers and cannot be revoked per person; a wrong guess is only slowed by one second per try. Per-user login (for example Cognito in front of the load balancer) is the real fix.
 
 ## 10. After the demo
 Make the database private (turn off public access; the services reach it through their security group), restrict or remove the public URLs, and **stop paying**: delete both services (`aws ecs delete-express-gateway-service --service-arn <arn>`), stop or delete the RDS instance, delete unused ECR images, and delete any CLI access keys. Check the Billing page the next day.

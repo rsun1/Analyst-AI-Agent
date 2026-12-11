@@ -113,3 +113,7 @@ ENV = os.getenv("ENV", "dev")
 # The Streamlit "Dispute desk" lets whoever opens the UI approve refunds, and the public UI has no
 # login, so it is OFF unless this is set. (The API routes still need X-API-Key either way.)
 ENABLE_DISPUTES_PAGE = os.getenv("ENABLE_DISPUTES_PAGE", "0").lower() in ("1", "true", "yes")
+# Shared passcode for the Dispute desk. When set, the page asks for it before showing anything.
+# On AWS it comes from Secrets Manager (key DISPUTES_PASSCODE), never from the image or the repo.
+# Empty means no gate (local use); the page then shows a warning.
+DISPUTES_PASSCODE = os.getenv("DISPUTES_PASSCODE", "")

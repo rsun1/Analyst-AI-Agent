@@ -7,6 +7,9 @@ Open with  ?page=disputes
 """
 from __future__ import annotations
 
+import hmac
+import time
+
 import streamlit as st
 
 import api_client
@@ -174,7 +177,35 @@ def _tab_trail() -> None:
         _show_trail(dispute_id)
 
 
+def _unlocked() -> bool:
+    """Passcode gate. True when the viewer may see the desk.
+
+    The API behind the page holds a key that can approve refunds, so whoever sees this page can use
+    it. With a passcode configured nothing is rendered until it has been entered in this session."""
+    import config
+    code = config.DISPUTES_PASSCODE
+    if not code:
+        st.warning("No passcode is set (DISPUTES_PASSCODE), so anyone who can open this page can approve refunds.")
+        return True
+    if st.session_state.get("disputes_unlocked"):
+        return True
+    st.title("🧾 Dispute desk")
+    st.caption("This page can approve refunds, so it is protected. Enter the passcode you were given.")
+    with st.form("disputes_unlock"):
+        entered = st.text_input("Passcode", type="password", key="disputes_passcode_input")
+        go = st.form_submit_button("Unlock", type="primary")
+    if go:
+        if hmac.compare_digest(entered.encode(), code.encode()):
+            st.session_state["disputes_unlocked"] = True
+            st.rerun()
+        time.sleep(1)  # slows down guessing
+        st.error("Wrong passcode.")
+    return False
+
+
 def render_disputes() -> None:
+    if not _unlocked():
+        return
     st.title("🧾 Dispute desk")
     st.caption("Refund and dispute workflow: a written policy decides, a human handles the doubtful cases, "
                "every step is in an append-only audit trail.")

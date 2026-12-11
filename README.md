@@ -44,10 +44,11 @@ Each role can see only its own schema, so a bug or a hostile prompt in one agent
 
 The reference deployment runs on AWS in `us-east-2`: the API and the UI are two ECS Express Mode (Fargate) services, the database is RDS PostgreSQL 18 with pgvector, and the secrets are in Secrets Manager. Details, scripts and costs are in [Deploying on AWS](#deploying-on-aws).
 
-- **Status: paused since 2026-11-26.** To stop the cost, both ECS services were deleted and the database was stopped; the data, secrets, IAM roles and images are kept. Resuming takes about an hour and gives new URLs; see [`docs/aws-deploy.md`](docs/aws-deploy.md#9-pausing-and-resuming-done-on-2026-11-26).
-- **The link is shared on request**, not published here. The public URL has no login and every analytics question calls the OpenAI API, so an open link would cost money and could be abused. The deployment may also be paused between demos to save cost.
-- **The Dispute desk is off in the public UI**, because it lets whoever opens it approve refunds. The workflow API is deployed; [Run it](#run-it) shows how to use the desk against it from your own machine.
+- **Status: running** (image tag `v3`). It was paused from 2026-11-26 to 2026-12-10 to save cost and brought back for demos; the pause and resume steps are in [`docs/aws-deploy.md`](docs/aws-deploy.md#9-pausing-and-resuming-done-on-2026-11-26), and the services are meant to stay up.
+- **The link is shared on request**, not published here. The analytics page has no login and every question calls the OpenAI API, so an open link would cost money and could be abused.
+- **The Dispute desk is on and protected by a passcode.** It can approve refunds, so the page shows nothing until a shared passcode (stored in Secrets Manager as `DISPUTES_PASSCODE`) is entered; it is given to people who are shown the demo. Payments are a mock, so no real money moves. This is a shared secret, not per-user login; see the known limits below.
 - **Measured accuracy.** The eval harness can target any deployed API (`EVAL_API_URL` / `EVAL_API_KEY`, see [Evaluation](#evaluation)). The last live run, 12 of 17 questions (70.6%), was on the earlier free-tier deployment and has not been repeated on AWS yet.
+- **Related project.** [llm-router-platform](https://github.com/rsun1/llm-router-platform) covers the model layer: routing requests across models by tier and cost, quota / circuit-breaker / budget policies, fallback, and a self-trained LoRA classifier with an honest evaluation. This repository covers the application layer: how an agent reads and writes business data safely.
 - **Earlier demo.** Before AWS, the UI ran on Streamlit Community Cloud and the API on Koyeb with Neon Postgres (see [`docs/streamlit-cloud.md`](docs/streamlit-cloud.md)). That Streamlit link now redirects to a Streamlit sign-in, so it is not the reference deployment and is no longer linked here.
 
 ## Contents
@@ -110,7 +111,7 @@ aws ecs create-express-gateway-service --cli-input-json file://deploy/ecs/ui-ser
 
 After the API service is up, allow its security group to reach port 5432 on the database's security group, and put the API's URL in the UI service's `API_URL`. Express Mode returns each service's HTTPS URL when it is created.
 
-**Releasing a new version.** Push images with a new tag, then run `aws ecs update-express-gateway-service` with the full container definition and the new image. A rollout takes about 7 minutes while old and new tasks overlap. Rolling back means pointing the service at the previous tag, so keep the last known-good tag in ECR. The workflow needs the `PG_WORKFLOW_DSN` secret reference on the API service, and the UI service sets `ENABLE_DISPUTES_PAGE=0`; both are in `deploy/ecs/*.template.json`.
+**Releasing a new version.** Push images with a new tag, then run `aws ecs update-express-gateway-service` with the full container definition and the new image. A rollout takes about 7 minutes while old and new tasks overlap. Rolling back means pointing the service at the previous tag, so keep the last known-good tag in ECR. The workflow needs the `PG_WORKFLOW_DSN` secret reference on the API service, and the UI service sets `ENABLE_DISPUTES_PAGE=1` and gets `DISPUTES_PASSCODE` from Secrets Manager; both are in `deploy/ecs/*.template.json`.
 
 **Switching the orchestrator on.** Run `python -m ingest_skills` against the database (the `-WithSkills` flag above does it) and set `USE_SKILLS=1` on the API service. The API then routes each question to a metric skill, to a dashboard link, or to a "not computable" explanation. Set `UI_BASE_URL` to the UI's address so dashboard links point to it.
 
@@ -385,11 +386,11 @@ Optional LLM assist (classify the free-text reason, a second opinion that can on
 
 - **Mock payments only.** The gateway is a fake with an idempotency key and injectable failures. It is called while the dispute's row lock is held, which is fine for a mock; a real provider needs an outbox or a two-phase flow.
 - **Reviewer identity is a name, not a login.** `X-Reviewer` is trusted behind the shared API key, and nothing stops the person who submitted a dispute from approving it. Real use needs per-user authentication and separation of duties.
-- **Deployed, with the UI page switched off.** The workflow API runs on the same ECS service as the analytics agent (image tag `v2`) and uses a `workflow` schema and an `olist_workflow` role in the RDS database; the role's password is random and lives only in Secrets Manager (`PG_WORKFLOW_DSN`). The public UI has no login, so the Dispute desk is off there (`ENABLE_DISPUTES_PAGE=0`) because anyone who could open the page could approve refunds. To use it, run the UI locally against the deployed API (see below) or switch it on behind an IP restriction or a login. The local default password for `olist_workflow` is for development only.
+- **Deployed, behind a shared passcode.** The workflow API runs on the same ECS service as the analytics agent (image tag `v3`) and uses a `workflow` schema and an `olist_workflow` role in the RDS database; the role's password is random and lives only in Secrets Manager (`PG_WORKFLOW_DSN`). The Dispute desk in the public UI is gated by `DISPUTES_PASSCODE`: nothing is rendered until it is entered, the comparison is constant-time and a wrong guess is delayed by a second. That is a shared secret, so it does not tell reviewers apart and cannot be revoked per person (rotate it in Secrets Manager and restart the UI service); real use needs per-user login. With no passcode set the page opens but shows a warning, which is meant for local use only. You can also run the UI locally against the deployed API (see below). The local default password for `olist_workflow` is for development only.
 - **The LLM assist has only been tested with fakes.** The guardrails are tested; how good the model's classification and second opinion are has not been measured.
 - **The dispute history uses the real clock** (90-day refund count) while the order timeline uses the simulated `as_of`.
 - **No list or search endpoint** for disputes; the UI tracks the ones submitted in the session.
-- Tests: 237 of the 320 tests in `tests/` cover this agent (`test_workflow_*.py`, `test_disputes_page.py`); the database ones skip when Postgres is down.
+- Tests: 241 of the 324 tests in `tests/` cover this agent (`test_workflow_*.py`, `test_disputes_page.py`); the database ones skip when Postgres is down.
 
 ---
 
@@ -432,7 +433,7 @@ Paths are inside `AI Agent/` unless noted.
 | `api.py` · `api_client.py` · `app.py` | The FastAPI service (analytics routes, and it mounts the workflow routes); the HTTP client the UI uses; the Streamlit UI (assistant, dashboard, dispute desk) |
 | `docker-compose.yml` · `migrate_to_postgres.py` | Local Postgres 16 + pgvector; one-off copy of `olist.sqlite` into Postgres (creates the read-only role) |
 | `setup_logging_db.py` · `logger.py` | The `app_logs` schema and the INSERT-only `olist_logger` role; writing query and feedback events (a JSON line on stdout if the write fails) |
-| `tests/` | 320 tests; 237 of them cover the dispute workflow. Database tests skip when Postgres is not running |
+| `tests/` | 324 tests; 241 of them cover the dispute workflow. Database tests skip when Postgres is not running |
 | `Dockerfile` · `Dockerfile.ui` · `deploy/` (repo root) | The API and UI images; ECS service templates and IAM policy files |
 | `scripts/aws/` (repo root) | `load_rds.ps1` (fresh database), `create_app_secret.ps1` (first deployment), `push_images.ps1`, `setup_workflow_rds.ps1` (additive) |
 | `docs/` (repo root) | `aws-deploy.md` runbook, `api-notes.md`, `db-comparison.md`, `refund-policy.md`, and `streamlit-cloud.md` (the earlier deployment, kept for history) |
@@ -449,7 +450,8 @@ Paths are inside `AI Agent/` unless noted.
 | `PG_LOGGER_USER` / `PG_LOGGER_PASSWORD` | `olist_logger` / `olist_logger_pw` | INSERT-only role the API uses to write log events (**local-dev defaults**) |
 | `PG_READER_USER` / `PG_READER_PASSWORD` | `olist_reader` / `olist_reader_pw` | SELECT-only role used by the agent (**local-dev defaults**) |
 | `PG_WORKFLOW_USER` / `PG_WORKFLOW_PASSWORD` / `PG_WORKFLOW_DSN` | `olist_workflow` / `olist_workflow_pw` / built from the above | Role for the dispute workflow: read/write on the `workflow` schema, INSERT-only on its audit log (**local-dev defaults; set a strong password anywhere shared**) |
-| `ENABLE_DISPUTES_PAGE` | `0` | Shows the Streamlit "Dispute desk". Off by default because the public UI has no login and whoever opens it could approve refunds; the API routes need `X-API-Key` either way |
+| `ENABLE_DISPUTES_PAGE` | `0` | Shows the Streamlit "Dispute desk". Off by default because whoever opens it could approve refunds; the API routes need `X-API-Key` either way |
+| `DISPUTES_PASSCODE` | *(empty)* | Shared passcode for the Dispute desk. When set, the page shows nothing until it is entered; when empty the page opens with a warning (local use). On AWS it comes from Secrets Manager |
 | `USE_LLM_ASSIST` / `LLM_ASSIST_TIMEOUT_S` | `0` / `8` | Turns on the optional model help in the dispute workflow, and its per-call timeout in seconds |
 | `PG_ADMIN_DSN` / `PG_READER_DSN` / `PG_LOGGER_DSN` | built from the above | Full connection strings; override the individual settings (in AWS they come from Secrets Manager) |
 | `USE_SKILLS` | `0` | Routes `/ask` through the skills orchestrator (on in the AWS deployment); needs `ingest_skills` to have run |

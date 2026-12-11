@@ -169,3 +169,49 @@ def test_trail_tab_shows_story_and_offers_a_retry_for_failed_refunds(backend):
     assert any("refund failed" in w.value.lower() for w in at.warning)
     btn(at, "Retry the refund").click().run()
     assert calls["retry"] == [42]
+
+
+# ---- passcode gate -------------------------------------------------------------------------
+
+def _locked_app(monkeypatch, code="open-sesame"):
+    import config
+    monkeypatch.setattr(config, "DISPUTES_PASSCODE", code)
+    return app()
+
+
+def test_with_a_passcode_nothing_is_shown_until_it_is_entered(backend, monkeypatch):
+    calls, _ = backend
+    at = _locked_app(monkeypatch)
+    assert not at.exception
+    assert not at.tabs                                   # no desk behind the gate
+    assert not at.selectbox                              # not even the sample list
+    assert [b.label for b in at.button] == ["Unlock"]
+    assert calls["submit"] == [] and calls["decide"] == []
+
+
+def test_a_wrong_passcode_keeps_the_desk_locked(backend, monkeypatch):
+    monkeypatch.setattr(disputes_page.time, "sleep", lambda s: None)
+    at = _locked_app(monkeypatch)
+    at.text_input(key="disputes_passcode_input").set_value("nope")
+    btn(at, "Unlock").click().run()
+    assert any("Wrong passcode" in e.value for e in at.error)
+    assert not at.tabs
+    assert not at.session_state["disputes_unlocked"] if "disputes_unlocked" in at.session_state else True
+
+
+def test_the_right_passcode_opens_the_desk_for_the_session(backend, monkeypatch):
+    at = _locked_app(monkeypatch)
+    at.text_input(key="disputes_passcode_input").set_value("open-sesame")
+    btn(at, "Unlock").click().run()
+    assert not at.exception
+    assert [t.label for t in at.tabs] == ["Submit a dispute", "Review queue", "Decision trail"]
+    at.run()                                             # a later rerun stays unlocked
+    assert len(at.tabs) == 3
+
+
+def test_without_a_passcode_the_page_opens_but_warns(backend, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "DISPUTES_PASSCODE", "")
+    at = app()
+    assert len(at.tabs) == 3
+    assert any("No passcode is set" in w.value for w in at.warning)
