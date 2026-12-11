@@ -113,7 +113,11 @@ Do not re-run `load_rds.ps1` or `create_app_secret.ps1` to resume: the data and 
 The desk can approve refunds and the UI has no per-user login, so `ENABLE_DISPUTES_PAGE=1` is paired with a shared passcode:
 - `DISPUTES_PASSCODE` is a key in the `olist/app` secret (16 random letters and digits, added with the other keys left untouched) and is passed to the UI service as a secret, like `API_KEY`. It is not in the image or in git.
 - Read it yourself when you need to give it to someone (it is not printed anywhere else):
-  `aws secretsmanager get-secret-value --secret-id olist/app --profile olist-aws --region us-east-2 --query SecretString --output text` and take the `DISPUTES_PASSCODE` field.
+  ```powershell
+  $aws = "$env:LOCALAPPDATA\Programs\Amazon\AWSCLIV2\aws.exe"   # the CLI is not on PATH on this machine
+  (& $aws secretsmanager get-secret-value --secret-id olist/app --profile olist-aws --region us-east-2 --query SecretString --output text | ConvertFrom-Json).DISPUTES_PASSCODE
+  ```
+  This prints only the passcode (the secret also holds the OpenAI key and the database strings, so do not print all of it). If it says the session expired, run `aws login --profile olist-aws` first.
 - To rotate it, change the key in the secret and force a new UI deployment (`update-express-gateway-service` with the same definition) so new tasks read it. Every viewer then has to enter it again.
 - Limits: it is one shared secret, so it does not identify reviewers and cannot be revoked per person; a wrong guess is only slowed by one second per try. Per-user login (for example Cognito in front of the load balancer) is the real fix.
 
